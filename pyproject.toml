@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 name = "integuide-qa-bot"
 description = "AI website QA testing: agents explore user flows in real browsers and write a QA report"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "MIT"
 dynamic = ["version", "dependencies"]
 

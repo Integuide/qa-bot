@@ -247,7 +247,7 @@ Inputs for testing email verification flows with [Testmail.app](https://testmail
 ## Command Line
 
 The same tester runs from a terminal, with no GitHub involved. It needs
-Python 3.10 or newer.
+Python 3.12 or newer.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate

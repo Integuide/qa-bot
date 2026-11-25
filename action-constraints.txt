@@ -4,40 +4,34 @@
 # CI image from drifting between builds (it is rebuilt from scratch on every
 # run).
 #
-# Source: the docs' uv regeneration on 2026-11-16 (7-day window), for
-# anthropic 1.7.0 to 1.17.0 (Dependabot #976): 24 pins, which is what
-# requirements-action.txt needs and nothing else. Until that day the image
-# also installed the web server's and the test suite's packages (fastapi,
-# uvicorn, pytest and what they pull in, 20 more pins), which nothing under
-# qa_bot/ imports. The image is Python 3.10 (Ubuntu jammy), hence
-# exceptiongroup. playwright must match the Dockerfile's base image tag
-# (v<playwright>-jammy) so Chromium ships in the base instead of being
-# downloaded on every build.
+# Source: the docs' uv regeneration on 2026-11-25 (7-day window), for the
+# base's move from jammy (Python 3.10, end of life 2026-10-01) to noble
+# (Python 3.12): httpx2 and httpcore2 2.14.0 to 2.16.2 and jiter 0.18.0 to
+# 0.19.0, which need 3.11 and could not install on jammy (Dependabot #1085),
+# and exceptiongroup gone (a backport only Python 3.10 needs). 23 pins, which
+# is what requirements-action.txt needs and nothing else. playwright must
+# match the Dockerfile's base image tag (v<playwright>-noble) so Chromium
+# ships in the base instead of being downloaded on every build.
 #
 # Bump procedure: docs/github-action.md "Action image dependencies".
 # Hand-bumped since: none (certifi 2026.10.19, the eMudhra root removal, was
 # hand-pinned 2026-10-22 until a regeneration resolved past it).
 #
-# Held below their newest release, because it dropped Python 3.10 and pip in
-# the image finds no version for it: httpx2 and httpcore2 at 2.14.0 (2.15.0
-# and later need 3.11) and jiter at 0.18.0 (0.19.0 does). The uv regeneration
-# picks these by itself; a Dependabot bump of them here cannot build while
-# the base is jammy. opentelemetry-api came in with the SDK (anthropic 1.14.0
-# and later require it); its one dependency, typing-extensions, is pinned.
+# opentelemetry-api came in with the SDK (anthropic 1.14.0 and later require
+# it); its one dependency, typing-extensions, is pinned.
 annotated-types==0.8.0
 anthropic==1.17.0
 anyio==4.16.0
 certifi==2026.10.23
 docstring-parser==0.18.0
-exceptiongroup==1.3.1
 greenlet==3.5.6
 h11==0.16.0
 httpcore==1.0.9
-httpcore2==2.14.0
+httpcore2==2.16.2
 httpx==0.28.1
-httpx2==2.14.0
+httpx2==2.16.2
 idna==3.20
-jiter==0.18.0
+jiter==0.19.0
 opentelemetry-api==1.45.2
 playwright==1.63.0
 pydantic==2.14.3

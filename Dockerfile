@@ -1,9 +1,11 @@
 # QA Bot GitHub Action - Docker Container
 #
 # Based on Microsoft's Playwright Python image which includes:
-# - Python 3.10 (Ubuntu Jammy's python3)
+# - Python 3.12 (Ubuntu Noble's python3; the base removes its
+#   EXTERNALLY-MANAGED marker, so pip installs system-wide as on jammy)
 # - Playwright's browsers (in /ms-playwright) and their OS dependencies
-# - Ubuntu Jammy base
+# - Ubuntu Noble base (until 2026-11-25 jammy, whose Python 3.10 reached end
+#   of life on 2026-10-01 and which packages had started dropping)
 #
 # The tag must match the playwright pin in action-constraints.txt: the
 # browsers baked into the image belong to that Playwright release, so a
@@ -11,7 +13,7 @@
 # ~300 MB download per build. Bump both together (docs/github-action.md,
 # "Action image dependencies").
 
-FROM mcr.microsoft.com/playwright/python:v1.63.0-jammy
+FROM mcr.microsoft.com/playwright/python:v1.63.0-noble
 
 LABEL org.opencontainers.image.title="QA Bot"
 LABEL org.opencontainers.image.description="AI-powered website QA testing: GPT-6 Luna via OpenRouter, or Claude"
@@ -21,7 +23,7 @@ WORKDIR /app
 
 # Install additional tools needed for the entrypoint. Listing ca-certificates
 # upgrades the base's system CA store (what curl and git trust) to the newest
-# jammy package on every build, not whatever the base image shipped with.
+# noble package on every build, not whatever the base image shipped with.
 RUN apt-get update && apt-get install -y \
     ca-certificates \
     git \
