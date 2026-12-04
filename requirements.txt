@@ -9,7 +9,7 @@
 # the next major, so a major arrives as a Dependabot PR, never with a deploy.
 
 python-dotenv==1.2.4
-pydantic>=2.14.3,<3
+pydantic>=2.14.4,<3
 
 # AI Providers
 # Pinned, so a deploy never changes live API calls the suite only mocks, at

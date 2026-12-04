@@ -67,6 +67,11 @@ normalise_boolean_input INPUT_DANGEROUSLY_SKIP_PERMISSIONS dangerously-skip-perm
 # (or supersedes) whichever is newest instead of stacking a new one.
 QABOT_COMMENT_MARKER="<!-- qa-bot-report -->"
 QABOT_SUPERSEDED_MARKER="<!-- qa-bot-report:superseded -->"
+# Only a report from a run that exits 0 carries this, on its first line beside
+# QABOT_COMMENT_MARKER: a deploy gate that reads comments (mono's auto-deploy)
+# counts a comment only when it STARTS with both, so a failure notice, a red
+# report, a collapsed old one or model text quoting the marker never counts.
+QABOT_PASS_MARKER="<!-- qa-bot-report:pass -->"
 
 # GitHub rejects an issue comment over 65,536 characters. The PATCH and the
 # fallback POST then both fail, and in update mode the previous run's report
@@ -669,6 +674,49 @@ echo "mode=$INPUT_MODE" >> "$GITHUB_OUTPUT"
 echo "new-findings=$NEW_COUNT" >> "$GITHUB_OUTPUT"
 echo "recurring-findings=$RECURRING_COUNT" >> "$GITHUB_OUTPUT"
 
+# Determine exit code
+EXIT_CODE=0
+
+# Gate on the CURATED count when synthesis produced a verdict (the report is
+# the source of truth), else on the raw worker count (see GATE_COUNT above).
+if [ "$INPUT_FAIL_ON_CRITICAL" = "true" ] && [ "$GATE_COUNT" -gt 0 ]; then
+    if [ -n "$CURATED_CRITICAL_COUNT" ]; then
+        echo "::error::Found $GATE_COUNT critical issue(s) after curation${CURATED_TITLES:+: $CURATED_TITLES} ($CRITICAL_COUNT raw worker finding(s))"
+    else
+        echo "::error::Found $CRITICAL_COUNT critical issue(s) (raw worker findings; synthesis produced no curated verdict)"
+    fi
+    EXIT_CODE=1
+fi
+
+# A run that died part-way never reads as a green check, whatever
+# fail-on-critical / fail-on-zero-flows say: the same rule as a run with no
+# result file at all (above), which fails whatever the inputs say too.
+if [ -n "$RUN_ERROR" ]; then
+    echo "::error::QA Bot run aborted: $RUN_ERROR — the report covers only what ran before the abort"
+    EXIT_CODE=1
+fi
+
+# A run that tested nothing must not read as a green check: zero explored
+# flows means the deploy was NOT verified (missing credentials, unreachable
+# target, ...). The posted report names the blockers.
+if [ "${INPUT_FAIL_ON_ZERO_FLOWS:-true}" = "true" ] && [ "$FLOWS_EXPLORED" -eq 0 ]; then
+    echo "::error::QA Bot completed without testing any flows — the target was NOT verified. See the report for blockers."
+    EXIT_CODE=1
+fi
+
+# A run with no report has nothing to base a verdict on, so it is never a
+# green check either: flows ran, synthesis delivered nothing, and the comment
+# would say "No report generated" under a passing gate. Not an input, like
+# the abort rule above. (The CLI's exit 2 for the same result:
+# qa_bot/gate.py REASON_NO_REPORT; tests/test_gate_parity.py keeps the two
+# in step.)
+REPORT_TEXT="${REPORT#"${REPORT%%[![:space:]]*}"}"
+REPORT_TEXT="${REPORT_TEXT%"${REPORT_TEXT##*[![:space:]]}"}"
+if [ -z "$REPORT_TEXT" ] || [ "$REPORT_TEXT" = "No report generated" ]; then
+    echo "::error::QA Bot produced no report, so there is nothing to base a verdict on"
+    EXIT_CODE=1
+fi
+
 # Post PR comment if requested
 if [ "$INPUT_POST_COMMENT" = "true" ]; then
     echo "::group::Posting PR Comment"
@@ -724,8 +772,12 @@ if [ "$INPUT_POST_COMMENT" = "true" ]; then
             fi
 
             # Build comment body with proper escaping
+            # The verdict above is final by now: only a passing run is marked so.
+            PASS_TAG=""
+            # No verdict (unset) is no pass: fail closed.
+            [ "${EXIT_CODE:-1}" = 0 ] && PASS_TAG=" $QABOT_PASS_MARKER"
             COMMENT_BODY=$(cat <<COMMENT_EOF
-$QABOT_COMMENT_MARKER
+$QABOT_COMMENT_MARKER$PASS_TAG
 $COMMENT_TITLE
 
 $COMMENT_REPORT
@@ -758,49 +810,6 @@ COMMENT_EOF
         echo "No GitHub event file found, skipping comment"
     fi
     echo "::endgroup::"
-fi
-
-# Determine exit code
-EXIT_CODE=0
-
-# Gate on the CURATED count when synthesis produced a verdict (the report is
-# the source of truth), else on the raw worker count (see GATE_COUNT above).
-if [ "$INPUT_FAIL_ON_CRITICAL" = "true" ] && [ "$GATE_COUNT" -gt 0 ]; then
-    if [ -n "$CURATED_CRITICAL_COUNT" ]; then
-        echo "::error::Found $GATE_COUNT critical issue(s) after curation${CURATED_TITLES:+: $CURATED_TITLES} ($CRITICAL_COUNT raw worker finding(s))"
-    else
-        echo "::error::Found $CRITICAL_COUNT critical issue(s) (raw worker findings; synthesis produced no curated verdict)"
-    fi
-    EXIT_CODE=1
-fi
-
-# A run that died part-way never reads as a green check, whatever
-# fail-on-critical / fail-on-zero-flows say: the same rule as a run with no
-# result file at all (above), which fails whatever the inputs say too.
-if [ -n "$RUN_ERROR" ]; then
-    echo "::error::QA Bot run aborted: $RUN_ERROR — the report covers only what ran before the abort"
-    EXIT_CODE=1
-fi
-
-# A run that tested nothing must not read as a green check: zero explored
-# flows means the deploy was NOT verified (missing credentials, unreachable
-# target, ...). The posted report names the blockers.
-if [ "${INPUT_FAIL_ON_ZERO_FLOWS:-true}" = "true" ] && [ "$FLOWS_EXPLORED" -eq 0 ]; then
-    echo "::error::QA Bot completed without testing any flows — the target was NOT verified. See the report for blockers."
-    EXIT_CODE=1
-fi
-
-# A run with no report has nothing to base a verdict on, so it is never a
-# green check either: flows ran, synthesis delivered nothing, and the comment
-# would say "No report generated" under a passing gate. Not an input, like
-# the abort rule above. (The CLI's exit 2 for the same result:
-# qa_bot/gate.py REASON_NO_REPORT; tests/test_gate_parity.py keeps the two
-# in step.)
-REPORT_TEXT="${REPORT#"${REPORT%%[![:space:]]*}"}"
-REPORT_TEXT="${REPORT_TEXT%"${REPORT_TEXT##*[![:space:]]}"}"
-if [ -z "$REPORT_TEXT" ] || [ "$REPORT_TEXT" = "No report generated" ]; then
-    echo "::error::QA Bot produced no report, so there is nothing to base a verdict on"
-    EXIT_CODE=1
 fi
 
 # Print report to logs for visibility. LLM output from site-influenced text:
