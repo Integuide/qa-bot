@@ -368,7 +368,12 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()  # DEBUG, INFO, WARNING, ERRO
 LOG_MAX_RUNS = int(os.getenv("LOG_MAX_RUNS", "10"))  # Keep only last N exploration logs
 
 # API Configuration
-API_HOST = os.getenv("API_HOST", "0.0.0.0")
+# Loopback by default: nginx proxies to 127.0.0.1:8001 on the droplets, and
+# 0.0.0.0 there let anything on the host reach the app past nginx, the
+# droplet's own public address included (that traffic arrives on lo, which
+# ufw accepts). Set 0.0.0.0 only on a dev box that must be reached from
+# another machine.
+API_HOST = os.getenv("API_HOST", "127.0.0.1")
 # Port is auto-detected from branch name if not explicitly set
 # Branch *_claude_N -> Port 81N0 (e.g., 0105_claude_0 -> 8100)
 API_PORT = int(os.getenv("API_PORT", str(_get_port_from_branch())))
