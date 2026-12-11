@@ -25,4 +25,4 @@ anthropic==1.17.0
 playwright==1.63.0
 
 # HTTP client (OpenRouter provider, the pre-flight probe, Testmail.app)
-httpx>=0.27.0,<1
+httpx>=0.29.0,<1
