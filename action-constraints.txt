@@ -4,12 +4,16 @@
 # CI image from drifting between builds (it is rebuilt from scratch on every
 # run).
 #
-# Source: the docs' uv regeneration on 2026-11-25 (7-day window), for the
-# base's move from jammy (Python 3.10, end of life 2026-10-01) to noble
-# (Python 3.12): httpx2 and httpcore2 2.14.0 to 2.16.2 and jiter 0.18.0 to
-# 0.19.0, which need 3.11 and could not install on jammy (Dependabot #1085),
-# and exceptiongroup gone (a backport only Python 3.10 needs). 23 pins, which
-# is what requirements-action.txt needs and nothing else. playwright must
+# Source: the docs' uv regeneration on 2026-12-17 (7-day window), in place
+# of Dependabot #1249: httpx2 and httpcore2 2.16.2 to 2.18.1 (2.18.0 sets
+# strict X.509 checks on every Python; 2.18.1 only on 3.13+, as the stdlib
+# does), idna 3.20 to 3.21, opentelemetry-api 1.45.2 to 1.46.1. Before that,
+# 2026-11-25, for the base's move from jammy (Python 3.10, end of life
+# 2026-10-01) to noble (Python 3.12): httpx2 and httpcore2 2.14.0 to 2.16.2
+# and jiter 0.18.0 to 0.19.0, which need 3.11 and could not install on jammy
+# (Dependabot #1085), and exceptiongroup gone (a backport only Python 3.10
+# needs). 23 pins, which is what requirements-action.txt needs and nothing
+# else. playwright must
 # match the Dockerfile's base image tag (v<playwright>-noble) so Chromium
 # ships in the base instead of being downloaded on every build.
 #
@@ -27,12 +31,12 @@ docstring-parser==0.18.0
 greenlet==3.5.6
 h11==0.16.0
 httpcore==1.0.9
-httpcore2==2.16.2
+httpcore2==2.18.1
 httpx==0.29.0
-httpx2==2.16.2
-idna==3.20
+httpx2==2.18.1
+idna==3.21
 jiter==0.19.0
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
 playwright==1.63.0
 pydantic==2.14.4
 pydantic-core==2.50.5
