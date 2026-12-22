@@ -48,7 +48,7 @@ from qa_bot.agent.state import Issue
 logger = logging.getLogger(__name__)
 
 # Budget guards. A re-check is ~RECHECK_MAX_TURNS vision turns (roughly
-# 2-3 minutes and $0.15-0.30 at Sonnet 5 prices); scheduling one that the
+# 2-3 minutes and $0.15-0.30 at Claude Sonnet's prices); scheduling one that the
 # run's own limits will cut off buys nothing but cost.
 MAX_RECHECKS_PER_RUN = 3
 RECHECK_MIN_REMAINING_SECONDS = 180

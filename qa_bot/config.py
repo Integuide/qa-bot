@@ -42,14 +42,19 @@ def _get_port_from_branch() -> int:
 # AI Provider Configuration
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 
-# Model ID constants (single source of truth for model identifiers)
+# Model ID constants (single source of truth for model identifiers). A bare
+# tier name is that tier's newest model; adding one means a pricing row below,
+# an effort in ai/claude_provider.py (_EFFORT_BY_MODEL), and the model it
+# replaces in SUPERSEDED_MODELS.
 MODEL_HAIKU = "claude-haiku-5-5"
-MODEL_SONNET = "claude-sonnet-5-5"
-MODEL_OPUS = "claude-opus-4-8"
+MODEL_SONNET = "claude-sonnet-5-6"
 # Selectable via --model / AI_MODEL / the manual workflow, never defaults.
-MODEL_OPUS_5_5 = "claude-opus-5-5"
+MODEL_OPUS = "claude-opus-5-6"
 MODEL_FABLE = "claude-fable-5-2"
-# Priced for runs that still name them; no longer offered (SUPERSEDED_MODELS).
+# Older models, priced for runs that still name them.
+MODEL_SONNET_5_5 = "claude-sonnet-5-5"
+MODEL_OPUS_5_5 = "claude-opus-5-5"
+MODEL_OPUS_4_8 = "claude-opus-4-8"
 MODEL_FABLE_5_1 = "claude-fable-5-1"
 MODEL_FABLE_5 = "claude-fable-5"
 MODEL_SONNET_5 = "claude-sonnet-5"
@@ -62,8 +67,8 @@ MODEL_HAIKU_4_5 = "claude-haiku-4-5"
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 MODEL_GPT6_LUNA = "openai/gpt-6-luna"
 # Reasoning effort per role ("minimal"/"low"/"medium"/"high"/"xhigh"; empty =
-# the model's default). Workers default to high to match Sonnet 5's default
-# adaptive effort, so a Luna-vs-Sonnet A/B compares like with like.
+# the model's default). Workers default to high, the level Luna was measured at
+# against Sonnet 5 (see "Default model" below).
 OPENROUTER_WORKER_EFFORT = os.getenv("OPENROUTER_WORKER_EFFORT", "high").strip()
 OPENROUTER_SUPERVISOR_EFFORT = os.getenv("OPENROUTER_SUPERVISOR_EFFORT", "low").strip()
 OPENROUTER_SYNTHESIS_EFFORT = os.getenv("OPENROUTER_SYNTHESIS_EFFORT", "low").strip()
@@ -74,9 +79,10 @@ OPENROUTER_TIMEOUT_SECONDS = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "300"
 # run has (owner decision 2026-09-23). GPT-6 Luna whenever an OpenRouter key
 # is available: a live A/B on the same 8-minute run cost ~13x less than
 # Sonnet 5 ($0.146 vs $1.89) with no protocol errors, at somewhat shallower
-# coverage. Claude Sonnet 5.5 otherwise (Sonnet 5 until 2026-09-29, same
-# price but for cache reads), so a caller with only an Anthropic key (every
-# public action user before this change) runs Claude as before.
+# coverage. Claude Sonnet 5.6 otherwise (Sonnet 5 until 2026-09-29, Sonnet
+# 5.5 until 2026-12-22, same price but for Sonnet 5's cache reads), so a
+# caller with only an Anthropic key (every public action user before this
+# change) runs Claude as before.
 # DEFAULT_CLAUDE_MODEL is also ClaudeProvider's default and the cost-pricing
 # fallback when no model is known (the pricier of the two keeps a cost cap
 # conservative).
@@ -114,7 +120,7 @@ def resolve_model(
 
     An explicit model always wins, even when its provider's key is missing
     (the caller's key check then names the missing key). Otherwise GPT-6
-    Luna whenever an OpenRouter key is available, else Claude Sonnet 5.5 —
+    Luna whenever an OpenRouter key is available, else Claude Sonnet 5.6 —
     also with no key at all, so the missing-key error a caller raises is the
     one it raised before Luna was the default.
     """
@@ -136,7 +142,8 @@ def resolve_model(
 # through August 31, 2026, is now the standard price. The previously scheduled
 # increase to $3/$15 ... will not occur."); Sonnet 5.5 launched 2026-09-29 at
 # the same price and tokenizer, except cache reads: $0.10, 0.05x input (read
-# 2026-11-13; the row said $0.20 until then). Note: Sonnet 5's tokenizer (and Haiku 5.5's)
+# 2026-11-13; the row said $0.20 until then); Sonnet 5.6 and Opus 5.6 launched
+# 2026-12-21 at the 5.5 models' prices (read 2026-12-22). Note: Sonnet 5's tokenizer (and Haiku 5.5's)
 # emits ~30% more tokens for the same text than Haiku 4.5/Sonnet 4.6, so a given
 # dollar cap buys less exploration than the raw per-token rate ratio suggests.
 MODEL_PRICING: dict[str, dict[str, float]] = {
@@ -173,7 +180,21 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
         "cache_creation": 2.50,    # $2.50/MTok (125% of input)
         "estimated_blended": 4.4,  # For max cost conversion (~70% input, ~30% output)
     },
+    MODEL_SONNET_5_5: {
+        "input": 2.0,           # $2/MTok for input tokens
+        "output": 10.0,         # $10/MTok for output tokens
+        "cache_read": 0.10,     # $0.10/MTok (5% of input)
+        "cache_creation": 2.50,    # $2.50/MTok (125% of input)
+        "estimated_blended": 4.4,  # For max cost conversion (~70% input, ~30% output)
+    },
     MODEL_OPUS: {
+        "input": 4.0,           # $4/MTok for input tokens
+        "output": 20.0,         # $20/MTok for output tokens
+        "cache_read": 0.20,     # $0.20/MTok (5% of input)
+        "cache_creation": 5.0,     # $5/MTok (125% of input)
+        "estimated_blended": 8.8,  # For max cost conversion (~70% input, ~30% output)
+    },
+    MODEL_OPUS_4_8: {
         "input": 5.0,           # $5/MTok for input tokens
         "output": 25.0,         # $25/MTok for output tokens
         "cache_read": 0.50,     # $0.50/MTok (10% of input)
@@ -241,6 +262,11 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 # To retire a model from the menus, add it here; to drop it altogether,
 # delete its pricing row too.
 SUPERSEDED_MODELS: dict[str, str] = {
+    MODEL_SONNET_5_5: MODEL_SONNET,  # 5.6: same price, launched 2026-12-21
+    MODEL_OPUS_5_5: MODEL_OPUS,
+    MODEL_SONNET_5: MODEL_SONNET,
+    MODEL_OPUS_4_8: MODEL_OPUS,
+    MODEL_HAIKU_4_5: MODEL_HAIKU,
     MODEL_FABLE_5_1: MODEL_FABLE,   # 5.2 is cheaper, launched 2026-11-09
     MODEL_FABLE_5: MODEL_FABLE,
 }

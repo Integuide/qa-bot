@@ -18,7 +18,7 @@ QA Bot uses an AI model (GPT-6 Luna with an OpenRouter key, Claude with an Anthr
   with:
     url: 'https://your-staging-site.com'
     openrouter-api-key: ${{ secrets.QA_BOT_OPENROUTER_API_KEY }}  # runs GPT-6 Luna via OpenRouter/OpenAI (recommended)
-    # or: anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}  # runs Claude Sonnet 5.5
+    # or: anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}  # runs Claude Sonnet 5.6
     github-token: ${{ github.token }}  # Required to post the report as a PR comment
 ```
 
@@ -30,7 +30,7 @@ To post the report as a PR comment, the job also needs `permissions: pull-reques
 |-------|----------|---------|-------------|
 | `url` | Yes | - | Target URL to test |
 | `openrouter-api-key` | One key required | - | OpenRouter API key — recommended: with no `model` set the run uses `openai/gpt-6-luna`; also needed for any other `vendor/slug` model. See [Model and keys](#model-and-keys) |
-| `anthropic-api-key` | One key required | - | Anthropic API key, for Claude models (every model id without a slash); with no `model` and no `openrouter-api-key` the run uses `claude-sonnet-5-5` |
+| `anthropic-api-key` | One key required | - | Anthropic API key, for Claude models (every model id without a slash); with no `model` and no `openrouter-api-key` the run uses `claude-sonnet-5-6` |
 | `goal` | No | Explore flows and find bugs | Testing focus |
 | `known-issues` | No | - | Already-acknowledged issues / environment caveats (free text, one per line). Matches aren't re-investigated and appear only as one-line "observed again" notes in the report, not as new findings |
 | `previous-report` | No | - | The previous run's report for the same target (path to its `report.md`, or the markdown inline). Findings are labelled **NEW** / **recurring (seen in previous run)** and previous findings not observed are listed once (never as "fixed"); the PR footer prints "N new, M recurring". Labels only — severity never changes; use `known-issues` to acknowledge a finding |
@@ -38,7 +38,7 @@ To post the report as a PR comment, the job also needs `permissions: pull-reques
 | `max-agents` | No | `3` (smoke: `1`) | Parallel AI agents (1-20; 1-10 recommended). Empty = the default for the mode |
 | `max-cost` | No | `5.0` (smoke: `0.75`) | Maximum cost in USD. Empty = the default for the mode |
 | `max-duration` | No | `30` (smoke: `5`) | Maximum duration in minutes. Empty = the default for the mode |
-| `model` | No | (empty) | Empty = `openai/gpt-6-luna` when `openrouter-api-key` is set, else `claude-sonnet-5-5`. Or a Claude model / an OpenRouter `vendor/slug` id, which always wins |
+| `model` | No | (empty) | Empty = `openai/gpt-6-luna` when `openrouter-api-key` is set, else `claude-sonnet-5-6`. Or a Claude model / an OpenRouter `vendor/slug` id, which always wins |
 | `post-comment` | No | `true` | Post results as PR comment |
 | `comment-mode` | No | `update` | On re-runs, `update` edits the earlier QA Bot report comment in place (one current report per PR); `new` posts a fresh comment and collapses the earlier one under a "Superseded QA Bot report" summary |
 | `github-token` | No | - | GitHub token for PR comments. Pass `${{ github.token }}` when `post-comment` is `true` |
@@ -306,9 +306,9 @@ QA Bot tracks API costs in real-time and stops when limits are reached:
 | Model | When it runs | Cost |
 |-------|--------------|------|
 | **GPT-6 Luna** (`openai/gpt-6-luna`) | The default with an OpenRouter key | $0.10 / $0.50 per million input / output tokens. One measured comparison: the same 8-minute run cost $0.15 on Luna and $1.89 on Claude Sonnet 5, about 13x less. No typical full-run range has been measured yet |
-| **Claude Sonnet 5.5** (`claude-sonnet-5-5`) | The default with only an Anthropic key | About $1.50-7.00 per typical full run (smoke runs about $0.25) |
+| **Claude Sonnet 5.6** (`claude-sonnet-5-6`) | The default with only an Anthropic key | About $1.50-7.00 per typical full run (smoke runs about $0.25) |
 | **Claude Haiku 5.5** (`claude-haiku-5-5`) | When named as `model` | The same per-token rates as GPT-6 Luna; not yet measured on a full run, and a lower bound for very long flows (see [Model and keys](#model-and-keys)) |
-| **Claude Opus 4.8** (`claude-opus-4-8`) | When named as `model` | About $4.00-15.00 per typical full run |
+| **Claude Opus 5.6** (`claude-opus-5-6`) | When named as `model` | $4 / $20 per million input / output tokens; not yet measured on a full run |
 
 Adjust with `max-cost` and `max-duration` inputs.
 
@@ -324,7 +324,7 @@ limit, raise `max-cost` for that workflow.
 With `model` empty (the default), QA Bot runs **GPT-6 Luna**
 (`openai/gpt-6-luna`, via OpenRouter) whenever `openrouter-api-key` is set —
 about 13x cheaper than Claude Sonnet 5 on the same run, with somewhat
-shallower coverage — and **Claude Sonnet 5.5** otherwise, so a workflow that
+shallower coverage — and **Claude Sonnet 5.6** otherwise, so a workflow that
 passes only `anthropic-api-key` keeps running Claude. Name a `model` to pick
 one yourself. The job log says which model ran and why.
 
@@ -338,13 +338,14 @@ Anthropic.**
 replaces the prompt it sent with a short summary, and Claude's
 preserved-thinking check rejects a replayed thinking block once the
 conversation before it has changed (HTTP 400, "bound to a different
-conversation"). Claude Fable 5.2 applies the check to every account; Haiku
-5.5, Sonnet 5.5, Opus 5.5 and Fable 5.1 apply it to Anthropic accounts
-created on or after 2026-08-31. Where it applies, the bot sends earlier
-turns without their thinking blocks: from the start on Fable 5.2, and
-otherwise after the first rejected request of a run, which is retried at
-once and logged as a warning. The model then works from each turn's
-screenshot and the Recent Actions recap, without its own earlier reasoning.
+conversation"). Claude Sonnet 5.6, Opus 5.6 and Fable 5.2 apply the check to
+every account; Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.1 apply it to
+Anthropic accounts created on or after 2026-08-31. Where it applies, the bot
+sends earlier turns without their thinking blocks: from the start on Sonnet
+5.6, Opus 5.6 and Fable 5.2, and otherwise after the first rejected request
+of a run, which is retried at once and logged as a warning. The model then
+works from each turn's screenshot and the Recent Actions recap, without its
+own earlier reasoning.
 Older accounts on the other models are unchanged.
 
 Haiku 5.5's cost figure is a lower bound for very long flows: a call whose

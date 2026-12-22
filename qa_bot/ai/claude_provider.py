@@ -21,7 +21,13 @@ from anthropic import (
 from pydantic import ValidationError
 
 from qa_bot.browser.controller import DUPLICATE_REF_PREFIX
-from qa_bot.config import DEFAULT_CLAUDE_MODEL, MODEL_OPUS_5_5
+from qa_bot.config import (
+    DEFAULT_CLAUDE_MODEL,
+    MODEL_FABLE,
+    MODEL_HAIKU,
+    MODEL_OPUS,
+    MODEL_SONNET,
+)
 from .base import AIProvider, AgentAction, FatalProviderError
 from .prompts import (
     get_worker_system_prompt_parts,
@@ -94,16 +100,21 @@ HISTORY_OMITTED_NOTE = (
 )
 
 
-# Model-id prefixes that 400 on an explicit {"type": "disabled"} (Fable/Mythos,
-# Opus 5.5, Sonnet 5.5). Effort is the lever there, so synthesis asks for low
-# effort instead of disabling thinking. (Sonnet 5.5's own off switch,
-# "between_tools", 400s on every other model; low effort is the migration
-# guide's first choice anyway.) Haiku 5.5 is deliberately absent: it thinks by
-# default but accepts "disabled" at effort low/medium/high, and synthesis
-# sends no effort (Haiku 5.5's default is medium).
-_THINKING_ALWAYS_ON_PREFIXES = (
-    "claude-fable", "claude-mythos", MODEL_OPUS_5_5, "claude-sonnet-5-5",
-)
+# The per-model rules below list the PAST: the older models known to accept
+# something. A model on no list (one released after it was written) gets the
+# request every current model accepts, so a new id can't fail a call here
+# before anyone has added it anywhere. Lists of new models failed that way
+# three times (budget_tokens twice, then replayed thinking on Fable 5.2).
+
+# Adaptive-thinking models that accept an explicit {"type": "disabled"}.
+# Every other one (Sonnet and Opus from 5.5 on, Fable, Mythos) 400s on it, and
+# effort is the lever there, so synthesis asks for low effort instead. Haiku
+# 5.5 thinks by default but accepts "disabled" at effort low/medium/high, and
+# synthesis sends no effort with it (its default is medium).
+_THINKING_OFF_MODELS = frozenset({
+    "claude-haiku-5-5", "claude-sonnet-5",
+    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
+})
 
 # Model-id prefixes that still take the legacy enabled+budget_tokens form:
 # Haiku 4.x (which rejects adaptive), Claude 3.x (3.x Haikus included),
@@ -124,6 +135,35 @@ _LEGACY_THINKING_MODEL_PREFIXES = (
 )
 
 
+# Effort for worker turns and supervisor decisions, stated for every offered
+# Claude model because the API's default moves between versions: a request
+# that names none runs at high on Sonnet 5.5 and at medium on Sonnet 5.6.
+# Sonnet 5.6 at medium found as many planted bugs as at high, for a third
+# less a run (docs/architecture.md "Cost-Based Limits" has the numbers); the
+# others are at the level their tier's previous model ran at by default.
+# A model not listed sends no effort and runs at its own default, as older
+# ones always have (Haiku 4.5 400s on the parameter).
+_EFFORT_BY_MODEL = {
+    MODEL_HAIKU: "medium",
+    MODEL_SONNET: "medium",
+    MODEL_OPUS: "medium",
+    MODEL_FABLE: "high",
+}
+
+
+def _base_model_id(model: str) -> str:
+    """The id without a dated snapshot suffix, for the per-model lists.
+    They match whole ids: "claude-sonnet-5" is a prefix of
+    "claude-sonnet-5-6", which follows different rules."""
+    return re.sub(r"-\d{8}$", "", model)
+
+
+def _effort_kwargs(model: str) -> dict:
+    """Request kwargs stating the effort a worker or supervisor call runs at."""
+    effort = _EFFORT_BY_MODEL.get(_base_model_id(model))
+    return {"output_config": {"effort": effort}} if effort else {}
+
+
 def _requires_adaptive_thinking(model: str) -> bool:
     """True for models that reject the legacy enabled+budget_tokens thinking form
     and require {"type": "adaptive"}. Single source of truth for the model-family
@@ -142,7 +182,7 @@ def _thinking_config(model: str, budget_tokens: int, *, stream_to_ui: bool = Fal
       {"type": "enabled", "budget_tokens": N}.
 
     ``stream_to_ui`` adds display="summarized" so adaptive thinking actually streams
-    readable text — without it, Sonnet 5 / Opus 4.8 stream thinking blocks with empty
+    readable text — without it, those models stream thinking blocks with empty
     text (display defaults to "omitted"), leaving the live "AI Thinking" pane blank.
     """
     if _requires_adaptive_thinking(model):
@@ -153,8 +193,8 @@ def _thinking_config(model: str, budget_tokens: int, *, stream_to_ui: bool = Fal
     return {"type": "enabled", "budget_tokens": budget_tokens}
 
 
-# Synthesis output ceiling. Always-on models spend thinking out of max_tokens
-# before any visible text, and the qa-verdict fence is the report's LAST
+# Synthesis output ceiling. Models that can't turn thinking off spend it out of
+# max_tokens before any visible text, and the qa-verdict fence is the report's LAST
 # section — truncating it nulls the curated count — so they get headroom.
 SYNTHESIS_MAX_TOKENS = 16000
 SYNTHESIS_MAX_TOKENS_ALWAYS_ON = 32000
@@ -166,24 +206,28 @@ SYNTHESIS_MAX_TOKENS_ALWAYS_ON = 32000
 SYNTHESIS_TIMEOUT_S = 900.0
 
 
-def _synthesis_thinking_kwargs(model: str) -> dict:
-    """Request kwargs that keep synthesis thinking to the minimum the model allows.
+def _synthesis_request_kwargs(model: str) -> dict:
+    """max_tokens, plus what keeps synthesis thinking to the minimum the
+    model allows.
 
-    Disabled where the model accepts it; low effort (which caps thinking, but
-    does not remove it) on always-on models, which 400 on "disabled"; nothing
-    on legacy models, which default to no thinking.
+    Nothing on legacy models, which default to no thinking; disabled where
+    the model accepts that; else low effort, which caps thinking without
+    removing it, with a larger max_tokens so it can't truncate the report.
     """
-    if model.startswith(_THINKING_ALWAYS_ON_PREFIXES):
-        return {"output_config": {"effort": "low"}}
-    if _requires_adaptive_thinking(model):
-        return {"thinking": {"type": "disabled"}}
-    return {}
+    if not _requires_adaptive_thinking(model):
+        return {"max_tokens": SYNTHESIS_MAX_TOKENS}
+    if _base_model_id(model) in _THINKING_OFF_MODELS:
+        return {"max_tokens": SYNTHESIS_MAX_TOKENS, "thinking": {"type": "disabled"}}
+    return {
+        "max_tokens": SYNTHESIS_MAX_TOKENS_ALWAYS_ON,
+        "output_config": {"effort": "low"},
+    }
 
 
 def _refusal_category(message) -> str | None:
     """Which safety classifier declined a message (its stop_details.category),
-    when the API says: cyber, bio, frontier_llm, reasoning_extraction or
-    general_harms on the current models."""
+    when the API says: cyber, cryptanalysis, bio, frontier_llm,
+    reasoning_extraction or general_harms on the current models."""
     details = getattr(message, "stop_details", None)
     return getattr(details, "category", None) if details else None
 
@@ -196,26 +240,41 @@ def _refusal_category(message) -> str | None:
 # stored, and a fork replays the parent's turns under its own system prompt.
 # So a thinking block replayed from history NEVER matches. What the API does
 # with it depends on the model and the account:
-# - Fable 5.2 checks every account: a worker's second turn was a 400 "The
-#   block is bound to a different conversation" (measured 2026-11-10).
-#   Anthropic documents the same for Mythos 5.1 and 5.2.
+# - Fable 5.2, Sonnet 5.6 and Opus 5.6 check every account: a worker's second
+#   turn was a 400 "The block is bound to a different conversation" (measured
+#   on Fable 5.2 2026-11-10 and Sonnet 5.6 2026-12-22). Anthropic documents
+#   the same for Opus 5.6 and Mythos 5.1 and 5.2.
 # - Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5 are documented to check
 #   only Anthropic accounts created on or after 2026-08-31 (same 400,
 #   mono#759). On an older account the block still reaches the model and is
 #   billed as input (measured on Sonnet 5.5, 2026-11-10: the API reports it
-#   as thinking_mismatch_allowed).
-# The worker therefore sends earlier turns WITHOUT their thinking blocks on
-# the always-checked models, and on any other model from the first time the
-# API rejects one (ClaudeProvider._drop_history_thinking). Sending none of
-# them is always valid. It costs the model its earlier reasoning — the
-# Recent Actions recap in every prompt is what carries continuity — which is
-# why models that still accept the blocks keep getting them.
+#   as thinking_mismatch_allowed). Models before those don't check.
+# The worker therefore sends earlier turns WITHOUT their thinking blocks,
+# except on the models listed here, which accept them on at least some
+# accounts, and there only until the API first rejects one
+# (ClaudeProvider._drop_history_thinking). Sending none of them is always
+# valid. It costs the model its earlier reasoning — the Recent Actions recap
+# in every prompt is what carries continuity — which is why models that
+# still accept the blocks keep getting them.
 # Not the `drop_block` beta setting: it drops exactly the same blocks here
 # (every one), but needs a dated beta header to do it. Not an append-only
 # history either: that means re-sending every past screenshot and full
 # prompt on every turn, which compaction exists to avoid.
-_PREFIX_CHECK_ALWAYS_ON_PREFIXES = ("claude-fable-5-2", "claude-mythos")
+_THINKING_REPLAY_MODELS = frozenset({
+    "claude-haiku-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
+    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+    "claude-fable-5", "claude-fable-5-1",
+})
 _STALE_THINKING_ERROR_MARKER = "bound to a different conversation"
+
+
+def _replays_history_thinking(model: str) -> bool:
+    """True for models that may still be sent earlier turns' thinking blocks
+    (legacy-thinking models included: none of them checks)."""
+    return (
+        _base_model_id(model) in _THINKING_REPLAY_MODELS
+        or not _requires_adaptive_thinking(model)
+    )
 
 
 def _drop_thinking_blocks(messages: list[dict]) -> int:
@@ -241,7 +300,7 @@ def _drop_thinking_blocks(messages: list[dict]) -> int:
 
 def _is_stale_thinking_error(exc: Exception) -> bool:
     """True for the 400 that rejects a replayed thinking block because the
-    conversation before it changed (see _PREFIX_CHECK_ALWAYS_ON_PREFIXES).
+    conversation before it changed (see _THINKING_REPLAY_MODELS).
 
     Matched on the phrase Anthropic's docs quote for this error, or on any
     400 that names both a thinking block and its signature, so a reworded
@@ -385,10 +444,10 @@ class ClaudeProvider(AIProvider):
         self.run_nonce = uuid.uuid4().hex[:6]
         self.run_date = datetime.now().strftime("%Y-%m-%d (%A)")
         # Whether worker requests leave earlier turns' thinking blocks out
-        # (see _PREFIX_CHECK_ALWAYS_ON_PREFIXES). Known up front for the
-        # always-checked models; learned from the first rejection otherwise,
-        # and then kept for every worker in the run.
-        self._drop_history_thinking = model.startswith(_PREFIX_CHECK_ALWAYS_ON_PREFIXES)
+        # (see _THINKING_REPLAY_MODELS). Known up front for every model not
+        # listed there; learned from the first rejection on one that is, and
+        # then kept for every worker in the run.
+        self._drop_history_thinking = not _replays_history_thinking(model)
 
     @staticmethod
     def _build_messages_from_history(
@@ -724,7 +783,8 @@ class ClaudeProvider(AIProvider):
                             messages=messages,
                             thinking=_thinking_config(
                                 self.model, 10000, stream_to_ui=True
-                            )
+                            ),
+                            **_effort_kwargs(self.model),
                         ) as stream:
                             stream_ref = stream
                             async for event in stream:
@@ -739,9 +799,15 @@ class ClaudeProvider(AIProvider):
                                 elif event.type == "content_block_delta":
                                     if hasattr(event.delta, 'type'):
                                         if event.delta.type == "thinking_delta":
+                                            # Sonnet and Opus 5.6 send the
+                                            # summary only once the reasoning
+                                            # ends, and an empty delta about
+                                            # once a second until then: a
+                                            # keep-alive, with nothing to show
                                             thinking_text = event.delta.thinking
-                                            full_thinking += thinking_text
-                                            yield {"type": "thinking_delta", "text": thinking_text}
+                                            if thinking_text:
+                                                full_thinking += thinking_text
+                                                yield {"type": "thinking_delta", "text": thinking_text}
                                         elif event.delta.type == "text_delta":
                                             full_response += event.delta.text
                                         elif event.delta.type == "signature_delta":
@@ -976,9 +1042,9 @@ class ClaudeProvider(AIProvider):
         # Build the full assistant content for storage
         assistant_content = []
         # Preserve the thinking block whenever the turn produced one, even if its
-        # text is empty (Sonnet 5 / Opus 4.8 return summarized thinking; a
-        # signature with empty text still represents a real block that must be
-        # echoed back unchanged on the next turn).
+        # text is empty (current models return summarized thinking, and a
+        # signature with empty text is still a real block, to be echoed back
+        # unchanged on a model that is sent its earlier ones).
         if full_thinking or thinking_signature:
             thinking_block = {"type": "thinking", "thinking": full_thinking}
             if thinking_signature:
@@ -1206,9 +1272,9 @@ class ClaudeProvider(AIProvider):
         async def _make_supervisor_request():
             return await self.client.messages.create(
                 model=self.model,
-                # Headroom for adaptive thinking: on Sonnet 5 / Opus 4.8 thinking
-                # tokens count against max_tokens with no fixed budget, and the
-                # newer tokenizer runs ~30% heavier, so give the decision room.
+                # Headroom for adaptive thinking: its tokens count against
+                # max_tokens with no fixed budget, and the newer tokenizer runs
+                # ~30% heavier, so give the decision room.
                 max_tokens=12000,
                 system=[{
                     "type": "text",
@@ -1222,7 +1288,8 @@ class ClaudeProvider(AIProvider):
                     }
                 ],
                 # Supervisor thinking is never displayed, so no summarized display.
-                thinking=_thinking_config(self.model, 5000)
+                thinking=_thinking_config(self.model, 5000),
+                **_effort_kwargs(self.model),
             )
 
         response = await self._retry_with_backoff("Supervisor", _make_supervisor_request)
@@ -1356,23 +1423,17 @@ class ClaudeProvider(AIProvider):
             # routinely need more than the old 4000-token cap. max_tokens is a
             # ceiling, not pre-spent — typical reports cost the same as before.
             # Synthesis doesn't need thinking, and it protects the 10% synthesis
-            # cost reserve. On adaptive-only models (Sonnet 5 / Opus 4.8), omitting
-            # the param would silently enable adaptive thinking (extra cost + a
-            # thinking block ahead of the report), so disable it explicitly —
-            # except on always-on models, which 400 on "disabled": those get
-            # low effort (still some thinking, billed as output) and a larger
-            # max_tokens so it can't truncate the report. Haiku 4.5 and legacy
-            # models default to no thinking when the param is omitted (Haiku
-            # 5.5 thinks by default, so it gets "disabled" like Sonnet 5).
-            # Same family check as _thinking_config so the two can't drift.
-            synthesis_kwargs = _synthesis_thinking_kwargs(self.model)
+            # cost reserve. On adaptive-only models, omitting the param would
+            # silently enable adaptive thinking (extra cost + a thinking block
+            # ahead of the report), so disable it explicitly —
+            # except on models that 400 on "disabled": those get low effort
+            # (still some thinking, billed as output) and a larger max_tokens
+            # so it can't truncate the report. Haiku 4.5 and legacy models
+            # default to no thinking when the param is omitted (Haiku 5.5
+            # thinks by default, so it gets "disabled" like Sonnet 5). Same
+            # family check as _thinking_config so the two can't drift.
             return await self.client.messages.create(
                 model=self.model,
-                max_tokens=(
-                    SYNTHESIS_MAX_TOKENS_ALWAYS_ON
-                    if self.model.startswith(_THINKING_ALWAYS_ON_PREFIXES)
-                    else SYNTHESIS_MAX_TOKENS
-                ),
                 timeout=SYNTHESIS_TIMEOUT_S,
                 system=[{
                     "type": "text",
@@ -1385,7 +1446,7 @@ class ClaudeProvider(AIProvider):
                         "content": context
                     }
                 ],
-                **synthesis_kwargs,
+                **_synthesis_request_kwargs(self.model),
             )
 
         response = await self._retry_with_backoff("Synthesis", _make_synthesis_request)
