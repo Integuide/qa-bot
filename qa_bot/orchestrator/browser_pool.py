@@ -102,6 +102,7 @@ class BrowserPool:
         viewport_width: int = 1280,
         viewport_height: int = 720,
         on_disconnected: Optional[Callable[[], None]] = None,
+        public_only: bool = False,
     ):
         """``on_disconnected`` is called (sync, once) when the browser goes
         away on its own: a Chromium crash, an OOM kill. Never for stop().
@@ -112,6 +113,10 @@ class BrowserPool:
         self.headless = headless
         self.viewport = {"width": viewport_width, "height": viewport_height}
         self._on_disconnected = on_disconnected
+        # A run that must stay on the public internet: its browser is
+        # launched behind a door that opens no other connection (qa_bot/reach.py).
+        self.public_only = public_only
+        self._door = None
 
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
@@ -133,7 +138,16 @@ class BrowserPool:
             try:
                 self._closing = False
                 self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(headless=self.headless)
+                launch_options = {}
+                if self.public_only:
+                    from qa_bot import reach
+
+                    door = self._door = reach.DoorProcess()
+                    await door.start()  # raises if stop() ended the door meanwhile
+                    launch_options = reach.launch_options(door.port)
+                self._browser = await self._playwright.chromium.launch(
+                    headless=self.headless, **launch_options
+                )
                 self._browser.on("disconnected", self._handle_disconnected)
             except Exception:
                 await self._teardown()
@@ -149,12 +163,24 @@ class BrowserPool:
         if self._on_disconnected is not None:
             self._on_disconnected()
 
+    def end_door(self):
+        """Kill the door's process, first in any ending and without waiting.
+
+        Everything after this in an ending can be cut short or fail, so it
+        waits for nothing: a run's cleanup calls it before anything else,
+        and so do stop() and a start that fails.
+        """
+        door, self._door = self._door, None
+        if door is not None:
+            door.kill()
+
     async def _teardown(self):
         """Close the browser and stop Playwright, swallowing cleanup errors.
 
         Must be called while holding self._lock.
         """
         self._closing = True
+        self.end_door()
         if self._browser:
             try:
                 await self._browser.close()
@@ -177,6 +203,7 @@ class BrowserPool:
         Also cleans up partially-started state (e.g. Playwright running but
         browser launch failed), so callers can always safely call stop().
         """
+        self.end_door()  # before the lock, which a start or stop still under way holds
         async with self._lock:
             if self._browser is None and self._playwright is None:
                 self._started = False

@@ -26,3 +26,6 @@ playwright==1.63.0
 
 # HTTP client (OpenRouter provider, the pre-flight probe, Testmail.app)
 httpx>=0.29.0,<1
+# httpx's own connection layer, named because qa_bot/reach.py builds on it
+# directly (the hook for how a connection is made lives there, not in httpx)
+httpcore>=1.0.9,<2

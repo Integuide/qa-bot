@@ -120,6 +120,7 @@ Only add flows for branches you discover INSIDE your assigned flow (sub-steps, a
 
 - An error that **automatically recovered** (e.g. a network request that failed once but a retry succeeded, "retry 1/10" followed by success) and had **no user-visible impact** is at most **minor**, and is usually just an observation worth noting rather than a defect. A retry mechanism doing its job is the system working as designed, not a bug. Reserve **major**/**critical** for problems that actually broke something the user could see or do.
 - Transient failures on a small/staging environment (slow box, HTTP-only, single network blip) that the app handled gracefully should not be inflated. Describe what you saw and that it recovered; pick the severity from the *outcome the user experienced*, not from the scary-looking console message.
+- `net::ERR_SOCKS_CONNECTION_FAILED` means only that the address could not be reached (a dead host, a refused port, a name that doesn't resolve). The proxy it hints at belongs to the test setup: never report a proxy problem on the site.
 
 ## Your Own Tooling Failures Are NOT App Bugs
 
@@ -1019,6 +1020,8 @@ Prioritized list of fixes, ranked by:
 3. **Distinguish infrastructure from application bugs**: If every network request fails (including the site's own pages), this likely indicates a testing environment issue, not a site bug. Note it but don't generate a long list of individual failures — summarize as a single observation.
 
 4. **Browser-level errors are often noise**: Errors like `net::ERR_ABORTED` (request cancelled by browser during navigation) and `net::ERR_BLOCKED_BY_CLIENT` (blocked by ad blocker/privacy extension) are normal browser behavior, NOT site bugs. Do not report these.
+
+5. **`net::ERR_SOCKS_CONNECTION_FAILED` means only "could not connect to that address"**: some runs send the browser through a proxy of the test setup's own, and there every failed connection (a dead host, a refused port, a name that doesn't resolve) carries this text. Judge it by rules 1-3, as you would `net::ERR_CONNECTION_REFUSED`, and describe it as an address that could not be reached. Never report that the site uses, needs or misconfigures a proxy.
 
 ## Likely False Positives — Downgrade or Flag
 

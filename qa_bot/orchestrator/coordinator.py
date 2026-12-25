@@ -97,6 +97,7 @@ async def preflight_check(
     target_url: str,
     credentials: dict[str, str] | None,
     interactive: bool = False,
+    public_only: bool = False,
 ) -> str | None:
     """Probe the target URL before spending anything on browsers or AI calls.
 
@@ -132,6 +133,8 @@ async def preflight_check(
     # connection-refused / DNS failures (ConnectError) won't recover in a
     # second, so fail fast on them.
     transient = (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError)
+    from qa_bot.reach import public_only_transport, was_refused
+
     for attempt in range(2):
         try:
             async with httpx.AsyncClient(
@@ -146,6 +149,12 @@ async def preflight_check(
                 # Chromium would load it fine. Matching exactly means the probe
                 # fails iff the browser would.
                 headers={"User-Agent": BROWSER_USER_AGENT},
+                # A public-only run's probe, and each redirect it follows,
+                # connects under the same rule as its browser.
+                transport=(
+                    public_only_transport(verify=not IGNORE_HTTPS_ERRORS)
+                    if public_only else None
+                ),
             ) as client:
                 response = await client.get(target_url)
                 if response.status_code == 401 and not interactive:
@@ -165,13 +174,24 @@ async def preflight_check(
             return None
         except httpx.ConnectError as e:
             # Refused / DNS resolution failure — retrying won't help.
+            if was_refused(e):
+                # The same words whatever is or isn't listening there: the
+                # address was never dialled.
+                return (
+                    f"Target {target_url} leads to an address that is not on "
+                    f"the public internet, and this service tests public sites "
+                    f"only. To test a site on your own machine or network, run "
+                    f"QA Bot there with the CLI or the GitHub Action."
+                )
             return _unreachable(e)
         except transient as e:
             if attempt == 0:
                 await asyncio.sleep(1.0)
                 continue
             return _unreachable(e)
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
+            # The last two: an address that cannot be an address at all
+            # (httpx and idna each refuse some themselves).
             return _unreachable(e)
     return None
 
@@ -205,7 +225,8 @@ class FlowExplorationOrchestrator:
         headless: bool = True,
         credentials: Optional[dict[str, str]] = None,
         skip_permissions: bool = False,
-        interactive: bool = True
+        interactive: bool = True,
+        public_only: bool = False,
     ):
         self.ai = ai_provider
         self.max_agents = max_agents
@@ -214,6 +235,9 @@ class FlowExplorationOrchestrator:
         self._initial_credentials = credentials
         self._skip_permissions = skip_permissions
         self._interactive = interactive
+        # True where strangers choose the target (the hosted service): the
+        # probe and the browser then connect only to public addresses.
+        self._public_only = public_only
 
         self._browser_pool: Optional[BrowserPool] = None
         self._shared_state: Optional[SharedFlowState] = None
@@ -393,7 +417,8 @@ class FlowExplorationOrchestrator:
         # ~$0 instead of spinning up browsers and AI workers that can only
         # produce a "NOT TESTED" report.
         preflight_error = await preflight_check(
-            target_url, self._initial_credentials, interactive=self._interactive
+            target_url, self._initial_credentials, interactive=self._interactive,
+            public_only=self._public_only,
         )
         if preflight_error:
             async for event in self._abort_for_preflight(
@@ -413,6 +438,7 @@ class FlowExplorationOrchestrator:
             viewport_width=VIEWPORT_WIDTH,
             viewport_height=VIEWPORT_HEIGHT,
             on_disconnected=lambda: run_state.abort(BROWSER_CRASHED_REASON),
+            public_only=self._public_only,
         )
 
         try:
@@ -1353,6 +1379,10 @@ class FlowExplorationOrchestrator:
 
     async def _cleanup(self):
         """Clean up all resources."""
+        if self._browser_pool:
+            # First, and it waits for nothing: whatever below is cut short or
+            # fails, the run's door (a public-only run has one) has gone.
+            self._browser_pool.end_door()
         await self._stop_supervisor()
         self._supervisor = None
 
